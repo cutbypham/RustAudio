@@ -10,8 +10,13 @@ Designed as a tiny alternative to SoundSwitch (~2–5 MB RAM, ~0% CPU at idle).
 - **Global hotkey** (`Ctrl + Alt + F11`) to cycle through active playback devices
 - **Left-click** tray icon to switch to the next output device
 - **Right-click** tray menu to pick any active device directly, toggle notifications, or exit
-- **Switch notifications** via native Windows tray notifications (toggleable)
+- **Switch notifications** via a custom 1-second dark floating toast (toggleable)
+- **Auto-updater** via GitHub Releases (native WinHTTP, zero extra crates)
 - **Event-driven updates** using `IMMNotificationClient` (icon updates automatically even if you switch output in Windows Settings)
+
+## Install
+
+Download `RustAudio-Setup.exe` (installer) or `RustAudio.exe` (portable) from the [latest release](https://github.com/cutbypham/RustAudio/releases/latest).
 
 ## Build
 

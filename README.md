@@ -1,5 +1,7 @@
 # RustAudio
 
+<img src="assets/rustaudio.png" width="96" alt="RustAudio icon" />
+
 An ultra-lightweight Windows audio output switcher written in pure Rust + Win32 APIs (no .NET, no WebView, no background polling).
 
 Designed as a tiny alternative to SoundSwitch (~2–5 MB RAM, ~0% CPU at idle).

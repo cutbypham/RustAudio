@@ -15,6 +15,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
 OutputBaseFilename=RustAudio-Setup
+SetupIconFile=..\assets\rustaudio.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

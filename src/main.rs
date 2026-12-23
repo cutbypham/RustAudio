@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod audio;
+mod config;
 mod icons;
 mod toast;
 mod tray;
@@ -13,6 +14,7 @@ use audio::{
     create_enumerator, get_default_render_device_id, list_render_devices,
     set_default_render_device, AudioDevice, AudioNotificationClient,
 };
+use config::{config_path, parse_hotkey, Config, ToastPosition};
 use icons::TrayIcons;
 use toast::Toast;
 use updater::{CURRENT_VERSION, ReleaseInfo};
@@ -21,14 +23,12 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, IMMNotificationClient};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_F11,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
-    IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_YESNO, MF_CHECKED, MF_SEPARATOR,
+    IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_YESNO, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
     WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
@@ -42,10 +42,31 @@ const WM_UPDATE_INSTALL_DONE: u32 = WM_APP + 4;
 const HOTKEY_ID: i32 = 1;
 
 const MENU_DEVICE_BASE: usize = 1000;
+const MENU_POS_BASE: usize = 1500;
 const MENU_SWITCH_NEXT: usize = 2001;
 const MENU_TOGGLE_NOTIFY: usize = 2002;
-const MENU_CHECK_UPDATE: usize = 2003;
-const MENU_EXIT: usize = 2004;
+const MENU_OPEN_CONFIG: usize = 2003;
+const MENU_RELOAD_CONFIG: usize = 2004;
+const MENU_CHECK_UPDATE: usize = 2005;
+const MENU_EXIT: usize = 2006;
+
+fn register_configured_hotkey(hwnd: HWND, hotkey: &str) -> Result<(), String> {
+    let (mods, vk) =
+        parse_hotkey(hotkey).ok_or_else(|| format!("Invalid hotkey format: \"{hotkey}\""))?;
+    unsafe {
+        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        RegisterHotKey(hwnd, HOTKEY_ID, mods, vk)
+            .map_err(|_| format!("Could not register \"{hotkey}\" (may be used by another app)."))
+    }
+}
+
+fn open_config_file() {
+    let path = config_path();
+    if !path.exists() {
+        Config::default().save();
+    }
+    let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+}
 
 struct UpdateCheckResult {
     manual: bool,
@@ -97,9 +118,9 @@ struct AppState {
     client: IMMNotificationClient,
     icons: TrayIcons,
     toast: Option<Toast>,
+    config: Config,
     devices: Vec<AudioDevice>,
     active_id: Option<String>,
-    notifications_enabled: bool,
     taskbar_created_msg: u32,
 }
 
@@ -143,9 +164,9 @@ fn switch_to_device(state: &mut AppState, device: AudioDevice) {
         let tip = format!("RustAudio — {}", device.name);
         tray::update_icon(state.hwnd, icon, &tip);
 
-        if state.notifications_enabled {
+        if state.config.notifications {
             if let Some(toast) = &state.toast {
-                toast.show(&device.name);
+                toast.show(&device.name, state.config.toast_position);
             }
         }
     }
@@ -181,11 +202,11 @@ fn show_context_menu(hwnd: HWND) {
         Some((
             state.devices.clone(),
             state.active_id.clone(),
-            state.notifications_enabled,
+            state.config.clone(),
         ))
     });
 
-    let Some((devices, active_id, notifications_enabled)) = snapshot else {
+    let Some((devices, active_id, config)) = snapshot else {
         return;
     };
 
@@ -197,23 +218,52 @@ fn show_context_menu(hwnd: HWND) {
         for (i, dev) in devices.iter().enumerate() {
             let is_active = active_id.as_deref() == Some(dev.id.as_str());
             let flags = MF_STRING | if is_active { MF_CHECKED } else { MF_UNCHECKED };
-            let wide: Vec<u16> = dev.name.encode_utf16().chain(std::iter::once(0)).collect();
-            let _ = AppendMenuW(menu, flags, MENU_DEVICE_BASE + i, PCWSTR(wide.as_ptr()));
+            let wide_name = wide(&dev.name);
+            let _ = AppendMenuW(menu, flags, MENU_DEVICE_BASE + i, PCWSTR(wide_name.as_ptr()));
         }
 
         if !devices.is_empty() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         }
 
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SWITCH_NEXT, w!("Switch Next (Ctrl+Alt+F11)"));
+        let switch_label = wide(&format!("Switch Next ({})", config.hotkey));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SWITCH_NEXT,
+            PCWSTR(switch_label.as_ptr()),
+        );
 
         let notify_flags = MF_STRING
-            | if notifications_enabled {
+            | if config.notifications {
                 MF_CHECKED
             } else {
                 MF_UNCHECKED
             };
         let _ = AppendMenuW(menu, notify_flags, MENU_TOGGLE_NOTIFY, w!("Notifications"));
+
+        if let Ok(pos_menu) = CreatePopupMenu() {
+            for (i, pos) in ToastPosition::ALL.iter().enumerate() {
+                let flags = MF_STRING
+                    | if config.toast_position == *pos {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                let label = wide(pos.label());
+                let _ = AppendMenuW(pos_menu, flags, MENU_POS_BASE + i, PCWSTR(label.as_ptr()));
+            }
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                pos_menu.0 as usize,
+                w!("Notification Position"),
+            );
+        }
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_CONFIG, w!("Open Config (Shortcut)"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_RELOAD_CONFIG, w!("Reload Config"));
 
         let update_label = wide(&format!("Check for Updates (v{CURRENT_VERSION})"));
         let _ = AppendMenuW(
@@ -255,12 +305,48 @@ fn show_context_menu(hwnd: HWND) {
         return;
     }
 
+    if selected_cmd == MENU_OPEN_CONFIG {
+        open_config_file();
+        return;
+    }
+
+    if selected_cmd == MENU_RELOAD_CONFIG {
+        let new_cfg = Config::load();
+        let hk_result = register_configured_hotkey(hwnd, &new_cfg.hotkey);
+        STATE.with(|cell| {
+            if let Ok(mut g) = cell.try_borrow_mut() {
+                if let Some(state) = g.as_mut() {
+                    state.config = new_cfg.clone();
+                    if let (Ok(()), Some(toast)) = (&hk_result, &state.toast) {
+                        toast.show(
+                            &format!("Reloaded: {}", new_cfg.hotkey),
+                            new_cfg.toast_position,
+                        );
+                    }
+                }
+            }
+        });
+        if let Err(err) = hk_result {
+            let msg = wide(&err);
+            let title = wide("RustAudio Config");
+            unsafe {
+                let _ = MessageBoxW(
+                    hwnd,
+                    PCWSTR(msg.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
+        return;
+    }
+
     if selected_cmd == MENU_CHECK_UPDATE {
         STATE.with(|cell| {
             if let Ok(g) = cell.try_borrow() {
                 if let Some(state) = g.as_ref() {
                     if let Some(toast) = &state.toast {
-                        toast.show("Checking for updates...");
+                        toast.show("Checking for updates...", state.config.toast_position);
                     }
                 }
             }
@@ -280,7 +366,15 @@ fn show_context_menu(hwnd: HWND) {
         if selected_cmd == MENU_SWITCH_NEXT {
             cycle_next_device(state);
         } else if selected_cmd == MENU_TOGGLE_NOTIFY {
-            state.notifications_enabled = !state.notifications_enabled;
+            state.config.notifications = !state.config.notifications;
+            state.config.save();
+        } else if selected_cmd >= MENU_POS_BASE && selected_cmd < MENU_POS_BASE + ToastPosition::ALL.len() {
+            let pos = ToastPosition::ALL[selected_cmd - MENU_POS_BASE];
+            state.config.toast_position = pos;
+            state.config.save();
+            if let Some(toast) = &state.toast {
+                toast.show(&format!("Toast: {}", pos.label()), pos);
+            }
         } else if selected_cmd >= MENU_DEVICE_BASE {
             let idx = selected_cmd - MENU_DEVICE_BASE;
             if let Some(dev) = devices.get(idx).cloned() {
@@ -375,7 +469,10 @@ unsafe extern "system" fn wnd_proc(
                             if let Ok(g) = cell.try_borrow() {
                                 if let Some(state) = g.as_ref() {
                                     if let Some(toast) = &state.toast {
-                                        toast.show("Downloading update...");
+                                        toast.show(
+                                            "Downloading update...",
+                                            state.config.toast_position,
+                                        );
                                     }
                                 }
                             }
@@ -485,6 +582,7 @@ fn main() {
         let client: IMMNotificationClient = AudioNotificationClient::new(hwnd, WM_AUDIO_CHANGED).into();
         let _ = enumerator.RegisterEndpointNotificationCallback(&client);
 
+        let config = Config::load();
         let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
 
         let mut app_state = AppState {
@@ -493,20 +591,15 @@ fn main() {
             client,
             icons: TrayIcons::new(),
             toast: Toast::new(),
+            config: config.clone(),
             devices: Vec::new(),
             active_id: None,
-            notifications_enabled: true,
             taskbar_created_msg,
         };
 
         refresh_and_update_tray(&mut app_state, true);
 
-        let _ = RegisterHotKey(
-            hwnd,
-            HOTKEY_ID,
-            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-            VK_F11.0 as u32,
-        );
+        let _ = register_configured_hotkey(hwnd, &config.hotkey);
 
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(app_state);

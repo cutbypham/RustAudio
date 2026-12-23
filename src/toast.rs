@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 
+use crate::config::ToastPosition;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -69,7 +70,7 @@ impl Toast {
         }
     }
 
-    pub fn show(&self, text: &str) {
+    pub fn show(&self, text: &str, position: ToastPosition) {
         TOAST_TEXT.with(|cell| {
             *cell.borrow_mut() = text.to_string();
         });
@@ -86,8 +87,29 @@ impl Toast {
                 windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             );
 
-            let x = work_area.right - width - TOAST_MARGIN;
-            let y = work_area.bottom - TOAST_HEIGHT - TOAST_MARGIN;
+            let x = match position {
+                ToastPosition::TopLeft | ToastPosition::BottomLeft => {
+                    work_area.left + TOAST_MARGIN
+                }
+                ToastPosition::TopCenter | ToastPosition::BottomCenter | ToastPosition::Center => {
+                    work_area.left + ((work_area.right - work_area.left) - width) / 2
+                }
+                ToastPosition::TopRight | ToastPosition::BottomRight => {
+                    work_area.right - width - TOAST_MARGIN
+                }
+            };
+
+            let y = match position {
+                ToastPosition::TopLeft | ToastPosition::TopCenter | ToastPosition::TopRight => {
+                    work_area.top + TOAST_MARGIN
+                }
+                ToastPosition::Center => {
+                    work_area.top + ((work_area.bottom - work_area.top) - TOAST_HEIGHT) / 2
+                }
+                ToastPosition::BottomLeft
+                | ToastPosition::BottomCenter
+                | ToastPosition::BottomRight => work_area.bottom - TOAST_HEIGHT - TOAST_MARGIN,
+            };
 
             let rgn = CreateRoundRectRgn(0, 0, width + 1, TOAST_HEIGHT + 1, 14, 14);
             let _ = SetWindowRgn(self.hwnd, rgn, true);

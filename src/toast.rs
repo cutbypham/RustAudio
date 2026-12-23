@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW,
     EndPaint, FillRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DT_CENTER,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, HBRUSH,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, HBRUSH,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -172,13 +172,23 @@ unsafe extern "system" fn toast_wnd_proc(
 
             TOAST_TEXT.with(|cell| {
                 let text = cell.borrow();
-                let mut wide: Vec<u16> = text.encode_utf16().collect();
-                let _ = DrawTextW(
-                    hdc,
-                    &mut wide,
-                    &mut text_rect,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
+                if !text.is_empty() {
+                    // Truncate cleanly in Rust instead of using DT_END_ELLIPSIS,
+                    // which can modify the text buffer inside DrawTextW.
+                    let display = if text.chars().count() > 42 {
+                        let truncated: String = text.chars().take(39).collect();
+                        format!("{truncated}...")
+                    } else {
+                        text.clone()
+                    };
+                    let mut wide: Vec<u16> = display.encode_utf16().collect();
+                    let _ = DrawTextW(
+                        hdc,
+                        &mut wide,
+                        &mut text_rect,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                }
             });
 
             let _ = SelectObject(hdc, old_font);

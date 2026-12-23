@@ -24,11 +24,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, PostQuitMessage, RegisterClassW,
+    DispatchMessageW, GetCursorPos, GetMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
     MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_NONOTIFY, TPM_RETURNCMD, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -121,61 +121,70 @@ fn cycle_next_device(state: &mut AppState) {
 }
 
 fn show_context_menu(hwnd: HWND) {
-    let selected_cmd = STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(state) = guard.as_mut() else {
-            return 0usize;
-        };
-
+    // Snapshot state and drop the RefCell borrow BEFORE calling TrackPopupMenu,
+    // because TrackPopupMenu runs a nested modal message loop that can re-enter wnd_proc.
+    let snapshot = STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let state = guard.as_mut()?;
         state.devices = list_render_devices(&state.enumerator);
         state.active_id = get_default_render_device_id(&state.enumerator);
-
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return 0usize;
-            };
-
-            for (i, dev) in state.devices.iter().enumerate() {
-                let is_active = state.active_id.as_deref() == Some(dev.id.as_str());
-                let flags = MF_STRING | if is_active { MF_CHECKED } else { MF_UNCHECKED };
-                let wide: Vec<u16> = dev.name.encode_utf16().chain(std::iter::once(0)).collect();
-                let _ = AppendMenuW(menu, flags, MENU_DEVICE_BASE + i, PCWSTR(wide.as_ptr()));
-            }
-
-            if !state.devices.is_empty() {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            }
-
-            let _ = AppendMenuW(menu, MF_STRING, MENU_SWITCH_NEXT, w!("Switch Next (Ctrl+Alt+F11)"));
-
-            let notify_flags = MF_STRING
-                | if state.notifications_enabled {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                };
-            let _ = AppendMenuW(menu, notify_flags, MENU_TOGGLE_NOTIFY, w!("Notifications"));
-
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
-
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(hwnd);
-
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_NONOTIFY | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                0,
-                hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            cmd.0 as usize
-        }
+        Some((
+            state.devices.clone(),
+            state.active_id.clone(),
+            state.notifications_enabled,
+        ))
     });
+
+    let Some((devices, active_id, notifications_enabled)) = snapshot else {
+        return;
+    };
+
+    let selected_cmd = unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+
+        for (i, dev) in devices.iter().enumerate() {
+            let is_active = active_id.as_deref() == Some(dev.id.as_str());
+            let flags = MF_STRING | if is_active { MF_CHECKED } else { MF_UNCHECKED };
+            let wide: Vec<u16> = dev.name.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = AppendMenuW(menu, flags, MENU_DEVICE_BASE + i, PCWSTR(wide.as_ptr()));
+        }
+
+        if !devices.is_empty() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        }
+
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SWITCH_NEXT, w!("Switch Next (Ctrl+Alt+F11)"));
+
+        let notify_flags = MF_STRING
+            | if notifications_enabled {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+        let _ = AppendMenuW(menu, notify_flags, MENU_TOGGLE_NOTIFY, w!("Notifications"));
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        cmd.0 as usize
+    };
 
     if selected_cmd == 0 {
         return;
@@ -189,7 +198,9 @@ fn show_context_menu(hwnd: HWND) {
     }
 
     STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return;
+        };
         let Some(state) = guard.as_mut() else {
             return;
         };
@@ -200,7 +211,7 @@ fn show_context_menu(hwnd: HWND) {
             state.notifications_enabled = !state.notifications_enabled;
         } else if selected_cmd >= MENU_DEVICE_BASE {
             let idx = selected_cmd - MENU_DEVICE_BASE;
-            if let Some(dev) = state.devices.get(idx).cloned() {
+            if let Some(dev) = devices.get(idx).cloned() {
                 switch_to_device(state, dev);
             }
         }
@@ -214,16 +225,18 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     let taskbar_created = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|s| s.taskbar_created_msg)
+        cell.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.taskbar_created_msg))
             .unwrap_or(0)
     });
 
     if taskbar_created != 0 && msg == taskbar_created {
         STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                refresh_and_update_tray(state, true);
+            if let Ok(mut g) = cell.try_borrow_mut() {
+                if let Some(state) = g.as_mut() {
+                    refresh_and_update_tray(state, true);
+                }
             }
         });
         return LRESULT(0);
@@ -233,8 +246,10 @@ unsafe extern "system" fn wnd_proc(
         WM_HOTKEY => {
             if wparam.0 as i32 == HOTKEY_ID {
                 STATE.with(|cell| {
-                    if let Some(state) = cell.borrow_mut().as_mut() {
-                        cycle_next_device(state);
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        if let Some(state) = g.as_mut() {
+                            cycle_next_device(state);
+                        }
                     }
                 });
             }
@@ -242,8 +257,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_AUDIO_CHANGED => {
             STATE.with(|cell| {
-                if let Some(state) = cell.borrow_mut().as_mut() {
-                    refresh_and_update_tray(state, false);
+                if let Ok(mut g) = cell.try_borrow_mut() {
+                    if let Some(state) = g.as_mut() {
+                        refresh_and_update_tray(state, false);
+                    }
                 }
             });
             LRESULT(0)
@@ -252,12 +269,14 @@ unsafe extern "system" fn wnd_proc(
             match lparam.0 as u32 {
                 WM_LBUTTONUP => {
                     STATE.with(|cell| {
-                        if let Some(state) = cell.borrow_mut().as_mut() {
-                            cycle_next_device(state);
+                        if let Ok(mut g) = cell.try_borrow_mut() {
+                            if let Some(state) = g.as_mut() {
+                                cycle_next_device(state);
+                            }
                         }
                     });
                 }
-                WM_RBUTTONUP => {
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
                     show_context_menu(hwnd);
                 }
                 _ => {}

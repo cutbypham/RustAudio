@@ -2,6 +2,7 @@
 
 mod audio;
 mod icons;
+mod toast;
 mod tray;
 
 use std::cell::RefCell;
@@ -12,6 +13,7 @@ use audio::{
     set_default_render_device, AudioDevice, AudioNotificationClient,
 };
 use icons::TrayIcons;
+use toast::Toast;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, IMMNotificationClient};
@@ -44,6 +46,7 @@ struct AppState {
     enumerator: IMMDeviceEnumerator,
     client: IMMNotificationClient,
     icons: TrayIcons,
+    toast: Option<Toast>,
     devices: Vec<AudioDevice>,
     active_id: Option<String>,
     notifications_enabled: bool,
@@ -91,7 +94,9 @@ fn switch_to_device(state: &mut AppState, device: AudioDevice) {
         tray::update_icon(state.hwnd, icon, &tip);
 
         if state.notifications_enabled {
-            tray::show_notification(state.hwnd, "Audio Output Switched", &device.name);
+            if let Some(toast) = &state.toast {
+                toast.show(&device.name);
+            }
         }
     }
 }
@@ -320,6 +325,7 @@ fn main() {
             enumerator,
             client,
             icons: TrayIcons::new(),
+            toast: Toast::new(),
             devices: Vec::new(),
             active_id: None,
             notifications_enabled: true,

@@ -1,7 +1,7 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 
@@ -38,21 +38,6 @@ pub fn update_icon(hwnd: HWND, icon: HICON, tooltip: &str) {
     nid.uFlags = NIF_ICON | NIF_TIP;
     nid.hIcon = icon;
     copy_wide(&mut nid.szTip, tooltip);
-
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-    }
-}
-
-pub fn show_notification(hwnd: HWND, title: &str, body: &str) {
-    let mut nid = NOTIFYICONDATAW::default();
-    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-    nid.hWnd = hwnd;
-    nid.uID = TRAY_ICON_ID;
-    nid.uFlags = NIF_INFO;
-    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-    copy_wide(&mut nid.szInfoTitle, title);
-    copy_wide(&mut nid.szInfo, body);
 
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
